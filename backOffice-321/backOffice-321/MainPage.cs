@@ -66,6 +66,8 @@ namespace backOffice_321
         private const string TimeTopic = NodeName + "/time";
         //private const string TimeTopic = NodeName + "/timebackup";
         private const string LogTopic = NodeName + "/log";
+        // Topic de SERV-Coop : requêtes et réponses de la coopérative
+        private const string CoopTopic = NodeName + "/coop";
 
         // Dernier état connu : sert à ne publier un log que lorsque l'état change
         private bool? lastOpenState;
@@ -122,6 +124,10 @@ namespace backOffice_321
                             ShowTime(unixTime);
                         }
                     }
+                    else if (topic == CoopTopic)
+                    {
+                        LogCoopReply(e.ApplicationMessage.ConvertPayloadToString());
+                    }
 
                     return Task.CompletedTask;
                 };
@@ -130,13 +136,123 @@ namespace backOffice_321
 
                 var subscribeOptions = mqttFactory.CreateSubscribeOptionsBuilder()
                     .WithTopicFilter(TimeTopic)
+                    .WithTopicFilter(CoopTopic)
                     .Build();
 
                 await mqttClient.SubscribeAsync(subscribeOptions, CancellationToken.None);
+
+                // Au démarrage, la BP se signale auprès de la coopérative (SERV-coop)
+                await PublishRegisterAsync();
             }
             catch (Exception ex)
             {
                 MessageBox.Show($"Erreur de connexion MQTT : {ex.Message}", "Erreur MQTT", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+
+        // Publie la commande register de SERV-Coop : la BP devient visible dans le registre de la coopérative.
+        // L'enveloppe respecte le contrat command (payload.command/status) et le contrat bp
+        // (Id, Name, Logo, PublicKey, Special), sinon aucune réponse n'est renvoyée.
+        private async Task PublishRegisterAsync()
+        {
+            if (mqttClient == null || !mqttClient.IsConnected)
+                return;
+
+            if (string.IsNullOrWhiteSpace(currentBusiness.ID))
+                return;
+
+            try
+            {
+                string envelope = CoopEnvelope.CreateRegister(
+                    currentBusiness.ID,
+                    currentBusiness,
+                    BpKeyStore.GetPublicKeyPem());
+
+                var message = new MqttApplicationMessageBuilder()
+                    .WithTopic(CoopTopic)
+                    .WithPayload(envelope)
+                    .Build();
+
+                await mqttClient.PublishAsync(message, CancellationToken.None);
+            }
+            catch (InvalidOperationException ex)
+            {
+                // Profil incomplet : la coopérative ignorerait le message sans rien dire
+                MessageBox.Show("Enregistrement auprès de la coopérative impossible : " + ex.Message,
+                    "SERV-Coop", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"Enregistrement SERV-Coop non publié : {ex.Message}");
+                return;
+            }
+
+            // La coopérative ne déduit pas l'état d'ouverture de l'enregistrement : on l'annonce
+            await PublishCoopStatusAsync(lastOpenState ?? false);
+        }
+
+        // Publie l'état ouvert/fermé de la BP : c'est lui que le site de la coopérative affiche.
+        // Sans cette commande, une BP reste "closed" dans le registre.
+        private async Task PublishCoopStatusAsync(bool isOpen)
+        {
+            if (mqttClient == null || !mqttClient.IsConnected)
+                return;
+
+            if (string.IsNullOrWhiteSpace(currentBusiness.ID))
+                return;
+
+            try
+            {
+                string envelope = CoopEnvelope.CreateSetStatus(currentBusiness.ID, isOpen);
+
+                var message = new MqttApplicationMessageBuilder()
+                    .WithTopic(CoopTopic)
+                    .WithPayload(envelope)
+                    .Build();
+
+                await mqttClient.PublishAsync(message, CancellationToken.None);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"État SERV-Coop non publié : {ex.Message}");
+            }
+        }
+
+        // Les réponses de la coopérative arrivent sur le même topic : on y lit le verdict de l'enregistrement
+        private static void LogCoopReply(string json)
+        {
+            try
+            {
+                using (JsonDocument document = JsonDocument.Parse(json))
+                {
+                    JsonElement root = document.RootElement;
+
+                    if (root.ValueKind != JsonValueKind.Object ||
+                        !TryGetProperty(root, "from", out JsonElement fromElement) ||
+                        !string.Equals(fromElement.GetString(), CoopEnvelope.ServiceName, StringComparison.OrdinalIgnoreCase) ||
+                        !TryGetProperty(root, "payload", out JsonElement payloadElement) ||
+                        payloadElement.ValueKind != JsonValueKind.Object)
+                    {
+                        return;
+                    }
+
+                    string? command = TryGetProperty(payloadElement, "command", out JsonElement commandElement)
+                        ? commandElement.GetString()
+                        : null;
+                    string? status = TryGetProperty(payloadElement, "status", out JsonElement statusElement)
+                        ? statusElement.GetString()
+                        : null;
+                    string? message = TryGetProperty(payloadElement, "message", out JsonElement messageElement)
+                        ? messageElement.GetString()
+                        : null;
+
+                    System.Diagnostics.Debug.WriteLine($"SERV-Coop {command} [{status}] {message}");
+                }
+            }
+            catch (JsonException ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"Réponse SERV-Coop illisible : {ex.Message}");
             }
         }
 
@@ -268,7 +384,11 @@ namespace backOffice_321
             lastOpenState = isOpen;
 
             if (stateChanged)
+            {
                 _ = PublishOpenStateLogAsync(isOpen, moment);
+                // Le site de la coopérative suit l'ouverture et la fermeture en direct
+                _ = PublishCoopStatusAsync(isOpen);
+            }
         }
 
         // Publie le changement d'état ouvert/fermé sur umddcmid3b/log, au nom du commerce
