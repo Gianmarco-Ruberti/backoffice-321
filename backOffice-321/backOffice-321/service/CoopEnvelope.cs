@@ -2,8 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
-using System.Text.Encodings.Web;
-using System.Text.Json;
 using System.Text.RegularExpressions;
 using backOffice_321.data;
 using SixLabors.ImageSharp.Formats.Jpeg;
@@ -17,18 +15,13 @@ using SharpSize = SixLabors.ImageSharp.Size;
 /// Construit les requêtes adressées à SERV-Coop (register, setStatus), conformes aux contrats
 /// contracts/envelope.schema.json, command.schema.json, bp.schema.json,
 /// specialty.schema.json et image.schema.json :
-/// { v, id, from, to: "SERV-coop", ts, type: "command",
-///   payload: { command: "register", status: "pending", args: { bp } } }
+/// { v: 2, id, from, to: "SERV-coop", ts, type: "command",
+///   payload: { command: "register", status: "pending", args: { bp } }, sig }
+/// Le champ sig est la signature RSA de l'enveloppe sans sig (voir SignedEnvelope).
 /// </summary>
 public static class CoopEnvelope
 {
     public const string ServiceName = "SERV-coop";
-
-    // Sans échappement de +, ' ou des accents : la sortie reste lisible comme celle des autres nœuds
-    private static readonly JsonSerializerOptions JsonOptions = new JsonSerializerOptions
-    {
-        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
-    };
 
     /// <summary>
     /// Crée l'enveloppe de commande "register" pour cette BP.
@@ -123,7 +116,6 @@ public static class CoopEnvelope
     {
         var envelope = new Dictionary<string, object?>
         {
-            ["v"] = 1,
             ["id"] = Guid.NewGuid().ToString(),
             ["from"] = from,
             ["to"] = ServiceName,
@@ -138,7 +130,7 @@ public static class CoopEnvelope
             }
         };
 
-        return JsonSerializer.Serialize(envelope, JsonOptions);
+        return SignedEnvelope.Sign(envelope);
     }
 }
 

@@ -1,26 +1,18 @@
 using System;
 using System.Collections.Generic;
-using System.Text.Encodings.Web;
-using System.Text.Json;
 
 /// <summary>
 /// Construit un message de log conforme aux contrats contracts/envelope.schema.json
 /// et contracts/log.schema.json :
-/// { v, id, from, to, ts, type: "log", payload: { level, text } }
+/// { v: 2, id, from, to, ts, type: "log", payload: { level, text }, sig }
+/// où sig est la signature RSA de l'enveloppe sans sig (voir SignedEnvelope).
 /// </summary>
 public static class LogEnvelope
 {
-    // Sans échappement de +, ' ou des accents : la sortie reste lisible comme celle des autres nœuds
-    private static readonly JsonSerializerOptions JsonOptions = new JsonSerializerOptions
-    {
-        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
-    };
-
     public static string Create(string from, string to, string level, string text)
     {
         var envelope = new Dictionary<string, object?>
         {
-            ["v"] = 1,
             ["id"] = Guid.NewGuid().ToString(),
             ["from"] = from,
             ["to"] = to,
@@ -34,6 +26,6 @@ public static class LogEnvelope
             }
         };
 
-        return JsonSerializer.Serialize(envelope, JsonOptions);
+        return SignedEnvelope.Sign(envelope);
     }
 }

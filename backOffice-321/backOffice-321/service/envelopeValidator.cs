@@ -1,9 +1,15 @@
 ﻿using System;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 
 public class EnvelopeValidator
 {
+    // Motif du champ sig dans contracts/envelope.schema.json (v2)
+    private static readonly Regex SignaturePattern = new Regex(
+        "^[A-Za-z0-9+/]+={0,2}$",
+        RegexOptions.Compiled);
+
     public static bool ValidateEnvelope(string jsonString, out string errorMessage)
     {
         errorMessage = string.Empty;
@@ -29,25 +35,20 @@ public class EnvelopeValidator
                 }
             }
 
-            // 2. Vérifier "additionalProperties: false" (aucune autre clé autorisée)
-            foreach (var kvp in jsonObject)
-            {
-                if (Array.IndexOf(requiredFields, kvp.Key) == -1)
-                {
-                    errorMessage = $"Propriété non autorisée : '{kvp.Key}' (additionalProperties est à false).";
-                    return false;
-                }
-            }
+            // additionalProperties est à true : sig et d'éventuelles extensions sont tolérées
 
-            // 3. Valider "v" (const: 1)
+            // 2. Valider "v" (enum: [1, 2])
             var vNode = jsonObject["v"];
-            if (vNode == null || vNode.GetValueKind() != JsonValueKind.Number || vNode.GetValue<int>() != 1)
+            int version;
+
+            if (vNode == null || vNode.GetValueKind() != JsonValueKind.Number ||
+                !vNode.AsValue().TryGetValue(out version) || (version != 1 && version != 2))
             {
-                errorMessage = "La propriété 'v' doit être un entier égal à 1.";
+                errorMessage = "La propriété 'v' doit être un entier valant 1 ou 2.";
                 return false;
             }
 
-            // 4. Valider "id" (format uuid)
+            // 3. Valider "id" (format uuid)
             var idNode = jsonObject["id"];
             if (idNode == null || idNode.GetValueKind() != JsonValueKind.String ||
                 !Guid.TryParse(idNode.GetValue<string>(), out _))
@@ -56,7 +57,7 @@ public class EnvelopeValidator
                 return false;
             }
 
-            // 5. Valider "from" (minLength: 1)
+            // 4. Valider "from" (minLength: 1)
             var fromNode = jsonObject["from"];
             if (fromNode == null || fromNode.GetValueKind() != JsonValueKind.String ||
                 string.IsNullOrEmpty(fromNode.GetValue<string>()))
@@ -65,7 +66,7 @@ public class EnvelopeValidator
                 return false;
             }
 
-            // 6. Valider "to" (minLength: 1)
+            // 5. Valider "to" (minLength: 1)
             var toNode = jsonObject["to"];
             if (toNode == null || toNode.GetValueKind() != JsonValueKind.String ||
                 string.IsNullOrEmpty(toNode.GetValue<string>()))
@@ -74,7 +75,7 @@ public class EnvelopeValidator
                 return false;
             }
 
-            // 7. Valider "ts" (format date-time ISO 8601)
+            // 6. Valider "ts" (format date-time ISO 8601)
             var tsNode = jsonObject["ts"];
             if (tsNode == null || tsNode.GetValueKind() != JsonValueKind.String ||
                 !DateTimeOffset.TryParse(tsNode.GetValue<string>(), out _))
@@ -83,7 +84,7 @@ public class EnvelopeValidator
                 return false;
             }
 
-            // 8. Valider "type" (enum: ["time", "log"])
+            // 7. Valider "type" (enum: ["time", "log", "command"])
             var typeNode = jsonObject["type"];
             if (typeNode == null || typeNode.GetValueKind() != JsonValueKind.String)
             {
@@ -91,13 +92,13 @@ public class EnvelopeValidator
                 return false;
             }
             string typeVal = typeNode.GetValue<string>();
-            if (typeVal != "time" && typeVal != "log")
+            if (typeVal != "time" && typeVal != "log" && typeVal != "command")
             {
-                errorMessage = "La propriété 'type' doit valoir soit 'time', soit 'log'.";
+                errorMessage = "La propriété 'type' doit valoir 'time', 'log' ou 'command'.";
                 return false;
             }
 
-            // 9. Valider "payload" (type object)
+            // 8. Valider "payload" (type object)
             var payloadNode = jsonObject["payload"];
             if (payloadNode == null || payloadNode.GetValueKind() != JsonValueKind.Object)
             {
@@ -105,7 +106,25 @@ public class EnvelopeValidator
                 return false;
             }
 
-            return true; // L'enveloppe est entièrement valide !
+            // 9. v2 : "sig" obligatoire, base64 sans espace
+            if (version == 2)
+            {
+                var sigNode = jsonObject["sig"];
+
+                if (sigNode == null || sigNode.GetValueKind() != JsonValueKind.String)
+                {
+                    errorMessage = "Une enveloppe v2 doit contenir la signature 'sig' (chaîne base64).";
+                    return false;
+                }
+
+                if (!SignaturePattern.IsMatch(sigNode.GetValue<string>()))
+                {
+                    errorMessage = "La propriété 'sig' doit être une signature base64 valide.";
+                    return false;
+                }
+            }
+
+            return true; // L'enveloppe est valide
         }
         catch (JsonException ex)
         {

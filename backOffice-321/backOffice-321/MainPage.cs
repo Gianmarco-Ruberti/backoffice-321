@@ -168,6 +168,7 @@ namespace backOffice_321
                     currentBusiness,
                     BpKeyStore.GetPublicKeyPem());
 
+                // L'enveloppe v2 est déjà signée (champ sig) par la clé RSA de la BP
                 var message = new MqttApplicationMessageBuilder()
                     .WithTopic(CoopTopic)
                     .WithPayload(envelope)
