@@ -1,5 +1,25 @@
 # backoffice-321
 
+## Solde bancaire et livraisons à la coopérative
+
+L'interface affiche le **solde du compte de la BP** et permet de **livrer une spécialité** ; la
+coopérative confirme la livraison, puis paie la BP par un virement.
+
+| Flux | Topic | Requête | Réponse |
+|---|---|---|---|
+| Solde | `umddcmid3b/bank` | `getBalance` (sans `args`) | `getBalanceReply` : `args { id, balance }` |
+| Livraison | `umddcmid3b/coop` | `delivery` : `args { specialty: "PROD-XXXX", quantity: n }` | `deliveryReply` : `args { specialty, quantity, stock, amount }` |
+
+- **Montants en centimes** : `10000` = 100 CHF. `amount` de la réponse est la somme que la
+  coopérative vire (`quantity` × prix de la spécialité).
+- Chaque requête est une enveloppe **v2 signée** (voir ci-dessous) adressée à `SERV-bank` ou
+  `SERV-coop` ; `args.specialty` attend l'**Id** de la spécialité, pas l'objet complet.
+- La réponse porte `payload.ref`, l'`id` de la requête : elle est appariée à la demande en cours,
+  et ignorée si son `to` n'est pas l'Id de la BP (le topic transporte aussi les échanges des autres BP).
+- **Confirmation puis paiement** : après un `deliveryReply` en `ok`, l'application relit le solde et
+  vérifie qu'il a augmenté exactement du montant `amount`. Le virement est émis par `SERV-coop` ;
+  aucune commande `transfer` n'est envoyée par la BP.
+
 ## Signature RSA des messages MQTT
 
 Chaque message publié (`register`, `setStatus`, `log`) est une enveloppe **v2** signée, conforme à

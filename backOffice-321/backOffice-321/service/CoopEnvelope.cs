@@ -88,10 +88,10 @@ public static class CoopEnvelope
             }
         };
 
-        return BuildCommand(id, "register", new Dictionary<string, object?>
+        return CommandEnvelope.Build(id, ServiceName, "register", new Dictionary<string, object?>
         {
             ["bp"] = bp
-        });
+        }).Json;
     }
 
     /// <summary>
@@ -105,32 +105,39 @@ public static class CoopEnvelope
         if (!Regex.IsMatch(id, "^COM-[0-9]{4}$"))
             throw new InvalidOperationException($"L'ID du commerce '{id}' ne respecte pas le format COM-XXXX.");
 
-        return BuildCommand(id, "setStatus", new Dictionary<string, object?>
+        return CommandEnvelope.Build(id, ServiceName, "setStatus", new Dictionary<string, object?>
         {
             ["status"] = isOpen ? "open" : "closed"
-        });
+        }).Json;
     }
 
-    // Enveloppe commune à toutes les requêtes de la coopérative
-    private static string BuildCommand(string from, string command, Dictionary<string, object?> args)
+    /// <summary>
+    /// Crée la commande "delivery" : la BP livre des pièces de sa spécialité à la coopérative,
+    /// qui les met en stock et la paie depuis son propre compte (voir SERV-Bank, commande transfer).
+    /// args attend l'Id de la spécialité, pas l'objet complet :
+    /// { specialty: "PROD-XXXX", quantity: n }
+    /// Réponse deliveryReply : args { specialty, quantity, stock, amount } (amount en centimes).
+    /// </summary>
+    public static CommandRequest CreateDelivery(string from, string specialtyId, int quantity)
     {
-        var envelope = new Dictionary<string, object?>
-        {
-            ["id"] = Guid.NewGuid().ToString(),
-            ["from"] = from,
-            ["to"] = ServiceName,
-            // UTC, ISO 8601 avec fraction et offset (2026-11-25T12:51:00.4945971+00:00)
-            ["ts"] = DateTimeOffset.UtcNow.ToString("o"),
-            ["type"] = "command",
-            ["payload"] = new Dictionary<string, object?>
-            {
-                ["command"] = command,
-                ["status"] = "pending",
-                ["args"] = args
-            }
-        };
+        string id = (from ?? string.Empty).Trim();
 
-        return SignedEnvelope.Sign(envelope);
+        if (!Regex.IsMatch(id, "^COM-[0-9]{4}$"))
+            throw new InvalidOperationException($"L'ID du commerce '{id}' ne respecte pas le format COM-XXXX.");
+
+        string product = (specialtyId ?? string.Empty).Trim();
+
+        if (!Regex.IsMatch(product, "^PROD-[0-9]{4}$"))
+            throw new InvalidOperationException($"L'ID de la spécialité '{product}' ne respecte pas le format PROD-XXXX.");
+
+        if (quantity <= 0)
+            throw new InvalidOperationException("La quantité livrée doit être un nombre entier de pièces supérieur à 0.");
+
+        return CommandEnvelope.Build(id, ServiceName, "delivery", new Dictionary<string, object?>
+        {
+            ["specialty"] = product,
+            ["quantity"] = quantity
+        });
     }
 }
 

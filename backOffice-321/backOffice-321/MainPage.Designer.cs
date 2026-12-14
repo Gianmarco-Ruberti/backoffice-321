@@ -41,6 +41,13 @@
             picLogo = new PictureBox();
             picSpecialPicture = new PictureBox();
             lblDisplayTime = new Label();
+            grpTrade = new GroupBox();
+            lblBalance = new Label();
+            numQuantity = new NumericUpDown();
+            lblQuantity = new Label();
+            btnDeliver = new Button();
+            btnRefreshBalance = new Button();
+            lblDeliveryStatus = new Label();
             grpBusiness = new GroupBox();
             lblId = new Label();
             lblName = new Label();
@@ -56,12 +63,14 @@
             lblOpenStatus = new Label();
             lblOpenDetails = new Label();
             ((System.ComponentModel.ISupportInitialize)numSpecialPrice).BeginInit();
+            ((System.ComponentModel.ISupportInitialize)numQuantity).BeginInit();
             ((System.ComponentModel.ISupportInitialize)picLogo).BeginInit();
             ((System.ComponentModel.ISupportInitialize)picSpecialPicture).BeginInit();
             grpBusiness.SuspendLayout();
             grpSpecial.SuspendLayout();
             grpTime.SuspendLayout();
             grpProducts.SuspendLayout();
+            grpTrade.SuspendLayout();
             SuspendLayout();
             // 
             // txtBpId
@@ -174,6 +183,77 @@
             lblDisplayTime.Size = new Size(97, 15);
             lblDisplayTime.TabIndex = 2;
             lblDisplayTime.Text = "Heure : (Aucune)";
+            // 
+            // grpTrade
+            // 
+            grpTrade.Controls.Add(lblBalance);
+            grpTrade.Controls.Add(numQuantity);
+            grpTrade.Controls.Add(lblQuantity);
+            grpTrade.Controls.Add(btnDeliver);
+            grpTrade.Controls.Add(btnRefreshBalance);
+            grpTrade.Controls.Add(lblDeliveryStatus);
+            grpTrade.Location = new Point(980, 360);
+            grpTrade.Name = "grpTrade";
+            grpTrade.Size = new Size(300, 185);
+            grpTrade.TabIndex = 7;
+            grpTrade.TabStop = false;
+            grpTrade.Text = "Solde et livraisons";
+            // 
+            // lblBalance
+            // 
+            lblBalance.Font = new Font("Segoe UI", 11F, FontStyle.Bold);
+            lblBalance.Location = new Point(15, 22);
+            lblBalance.Name = "lblBalance";
+            lblBalance.Size = new Size(270, 22);
+            lblBalance.TabIndex = 0;
+            lblBalance.Text = "Solde : —";
+            // 
+            // numQuantity
+            // 
+            numQuantity.Location = new Point(15, 54);
+            numQuantity.Maximum = new decimal(new int[] { 1000, 0, 0, 0 });
+            numQuantity.Minimum = new decimal(new int[] { 1, 0, 0, 0 });
+            numQuantity.Name = "numQuantity";
+            numQuantity.Size = new Size(60, 23);
+            numQuantity.TabIndex = 1;
+            numQuantity.Value = new decimal(new int[] { 1, 0, 0, 0 });
+            // 
+            // lblQuantity
+            // 
+            lblQuantity.AutoSize = true;
+            lblQuantity.Location = new Point(82, 58);
+            lblQuantity.Name = "lblQuantity";
+            lblQuantity.Size = new Size(41, 15);
+            lblQuantity.TabIndex = 2;
+            lblQuantity.Text = "pièces";
+            // 
+            // btnDeliver
+            // 
+            btnDeliver.Location = new Point(130, 51);
+            btnDeliver.Name = "btnDeliver";
+            btnDeliver.Size = new Size(155, 29);
+            btnDeliver.TabIndex = 3;
+            btnDeliver.Text = "Livrer la spécialité";
+            btnDeliver.UseVisualStyleBackColor = true;
+            btnDeliver.Click += btnDeliver_Click;
+            // 
+            // btnRefreshBalance
+            // 
+            btnRefreshBalance.Location = new Point(15, 86);
+            btnRefreshBalance.Name = "btnRefreshBalance";
+            btnRefreshBalance.Size = new Size(270, 27);
+            btnRefreshBalance.TabIndex = 4;
+            btnRefreshBalance.Text = "Actualiser le solde";
+            btnRefreshBalance.UseVisualStyleBackColor = true;
+            btnRefreshBalance.Click += btnRefreshBalance_Click;
+            // 
+            // lblDeliveryStatus
+            // 
+            lblDeliveryStatus.Location = new Point(15, 118);
+            lblDeliveryStatus.Name = "lblDeliveryStatus";
+            lblDeliveryStatus.Size = new Size(270, 55);
+            lblDeliveryStatus.TabIndex = 5;
+            lblDeliveryStatus.Text = "";
             // 
             // grpBusiness
             // 
@@ -334,6 +414,7 @@
             Controls.Add(grpTime);
             Controls.Add(grpProducts);
             Controls.Add(grpSchedule);
+            Controls.Add(grpTrade);
             Controls.Add(btnExportJson);
             Controls.Add(btnImportJson);
             FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -341,6 +422,7 @@
             Name = "MainPage";
             Text = "BackOffice - Business Profile";
             ((System.ComponentModel.ISupportInitialize)numSpecialPrice).EndInit();
+            ((System.ComponentModel.ISupportInitialize)numQuantity).EndInit();
             ((System.ComponentModel.ISupportInitialize)picLogo).EndInit();
             ((System.ComponentModel.ISupportInitialize)picSpecialPicture).EndInit();
             grpBusiness.ResumeLayout(false);
@@ -350,6 +432,7 @@
             grpTime.ResumeLayout(false);
             grpTime.PerformLayout();
             grpProducts.ResumeLayout(false);
+            grpTrade.ResumeLayout(false);
             ResumeLayout(false);
         }
         private GroupBox grpBusiness;
@@ -366,6 +449,13 @@
         private GroupBox grpSchedule;
         private Label lblOpenStatus;
         private Label lblOpenDetails;
+        private GroupBox grpTrade;
+        private Label lblBalance;
+        private NumericUpDown numQuantity;
+        private Label lblQuantity;
+        private Button btnDeliver;
+        private Button btnRefreshBalance;
+        private Label lblDeliveryStatus;
     }
 }
 

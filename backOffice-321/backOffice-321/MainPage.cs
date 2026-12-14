@@ -21,6 +21,12 @@ namespace backOffice_321
         private BusinessProfile currentBusiness = new BusinessProfile();
         private IMqttClient mqttClient;
 
+        // Reconnexion MQTT : délai qui double à chaque échec, bornes en millisecondes
+        private const int ReconnectMinDelayMs = 1000;
+        private const int ReconnectMaxDelayMs = 30000;
+        private readonly CancellationTokenSource mqttLifetime = new();
+        private int reconnectRunning; // 0 = aucune boucle de reconnexion, 1 = boucle en cours
+
         // Heure reçue par MQTT : sert de référence pour le statut d'ouverture, comme pour l'affichage
         private DateTime? mqttTime;
 
@@ -68,9 +74,15 @@ namespace backOffice_321
         private const string LogTopic = NodeName + "/log";
         // Topic de SERV-Coop : requêtes et réponses de la coopérative
         private const string CoopTopic = NodeName + "/coop";
+        // Topic de SERV-Bank : solde du compte et virements des paiements
+        private const string BankTopic = NodeName + "/bank";
 
         // Dernier état connu : sert à ne publier un log que lorsque l'état change
         private bool? lastOpenState;
+
+        // Réponses attendues des services, indexées par l'id de la requête (payload.ref)
+        private readonly Dictionary<string, TaskCompletionSource<ServiceReply>> pendingReplies =
+            new Dictionary<string, TaskCompletionSource<ServiceReply>>();
        
         public MainPage()
         {
@@ -83,6 +95,8 @@ namespace backOffice_321
             Theme.Apply(this);
             lblOpenDetails.ForeColor = Theme.Muted;
             lblDisplayTime.ForeColor = Theme.Accent;
+            lblBalance.ForeColor = Theme.Accent;
+            lblDeliveryStatus.ForeColor = Theme.Muted;
             btnImportJson.BackColor = Theme.Accent;
             btnImportJson.ForeColor = Theme.Background;
             btnImportJson.FlatAppearance.BorderColor = Theme.Accent;
@@ -124,29 +138,82 @@ namespace backOffice_321
                             ShowTime(unixTime);
                         }
                     }
-                    else if (topic == CoopTopic)
+                    else if (topic == CoopTopic || topic == BankTopic)
                     {
-                        LogCoopReply(e.ApplicationMessage.ConvertPayloadToString());
+                        HandleServiceReply(e.ApplicationMessage.ConvertPayloadToString());
                     }
 
                     return Task.CompletedTask;
                 };
 
-                await mqttClient.ConnectAsync(options, CancellationToken.None);
+                // Une coupure du broker relance la connexion, avec le même délai progressif
+                mqttClient.DisconnectedAsync += _ => ReconnectAsync(options, mqttFactory);
 
-                var subscribeOptions = mqttFactory.CreateSubscribeOptionsBuilder()
-                    .WithTopicFilter(TimeTopic)
-                    .WithTopicFilter(CoopTopic)
-                    .Build();
-
-                await mqttClient.SubscribeAsync(subscribeOptions, CancellationToken.None);
-
-                // Au démarrage, la BP se signale auprès de la coopérative (SERV-coop)
-                await PublishRegisterAsync();
+                await ReconnectAsync(options, mqttFactory);
             }
             catch (Exception ex)
             {
-                MessageBox.Show($"Erreur de connexion MQTT : {ex.Message}", "Erreur MQTT", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                System.Diagnostics.Debug.WriteLine($"Erreur MQTT : {ex.Message}");
+            }
+        }
+
+        // Reconnexion MQTT avec délai exponentiel : 1 s, 2 s, 4 s, 8 s... plafonné à 30 s.
+        // Le délai repart à 1 s après une connexion réussie. Une seule boucle tourne à la fois.
+        private async Task ReconnectAsync(MqttClientOptions options, MqttClientFactory mqttFactory)
+        {
+            if (mqttLifetime.IsCancellationRequested)
+                return;
+
+            // Une boucle est déjà en cours (coupure + nouvel essai) : on ne la double pas
+            if (Interlocked.Exchange(ref reconnectRunning, 1) == 1)
+                return;
+
+            int delayMs = ReconnectMinDelayMs;
+
+            try
+            {
+                while (!mqttLifetime.IsCancellationRequested && !(mqttClient?.IsConnected ?? false))
+                {
+                    try
+                    {
+                        await mqttClient.ConnectAsync(options, mqttLifetime.Token);
+
+                        var subscribeOptions = mqttFactory.CreateSubscribeOptionsBuilder()
+                            .WithTopicFilter(TimeTopic)
+                            .WithTopicFilter(CoopTopic)
+                            .WithTopicFilter(BankTopic)
+                            .Build();
+
+                        await mqttClient.SubscribeAsync(subscribeOptions, mqttLifetime.Token);
+
+                        // Au démarrage, la BP se signale auprès de la coopérative (SERV-coop)
+                        await PublishRegisterAsync();
+
+                        // Solde affiché dès la connexion (SERV-Bank)
+                        await AskBalanceAsync();
+
+                        break;
+                    }
+                    catch (Exception ex) when (!mqttLifetime.IsCancellationRequested)
+                    {
+                        System.Diagnostics.Debug.WriteLine($"Connexion MQTT échouée, nouvel essai dans {delayMs} ms : {ex.Message}");
+
+                        try
+                        {
+                            await Task.Delay(delayMs, mqttLifetime.Token);
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            break;
+                        }
+
+                        delayMs = Math.Min(delayMs * 2, ReconnectMaxDelayMs);
+                    }
+                }
+            }
+            finally
+            {
+                Interlocked.Exchange(ref reconnectRunning, 0);
             }
         }
 
@@ -220,41 +287,36 @@ namespace backOffice_321
             }
         }
 
-        // Les réponses de la coopérative arrivent sur le même topic : on y lit le verdict de l'enregistrement
-        private static void LogCoopReply(string json)
+        // Les réponses des services arrivent sur le topic de la requête : on les relie par payload.ref
+        private void HandleServiceReply(string json)
         {
-            try
+            if (!ServiceReply.TryParse(json, out ServiceReply? reply) || reply == null)
+                return;
+
+            System.Diagnostics.Debug.WriteLine($"SERV {reply.Command} [{reply.Status}] {reply.Message}");
+
+            // Le topic transporte aussi les échanges des autres BP : on ne garde que ce qui nous est adressé
+            string ownId = (currentBusiness.ID ?? string.Empty).Trim();
+
+            if (ownId.Length > 0 && !string.Equals(reply.To, ownId, StringComparison.OrdinalIgnoreCase))
+                return;
+
+            string? reference = reply.Ref;
+
+            if (string.IsNullOrEmpty(reference))
+                return;
+
+            TaskCompletionSource<ServiceReply>? waiter;
+
+            lock (pendingReplies)
             {
-                using (JsonDocument document = JsonDocument.Parse(json))
-                {
-                    JsonElement root = document.RootElement;
+                if (!pendingReplies.TryGetValue(reference, out waiter))
+                    return;
 
-                    if (root.ValueKind != JsonValueKind.Object ||
-                        !TryGetProperty(root, "from", out JsonElement fromElement) ||
-                        !string.Equals(fromElement.GetString(), CoopEnvelope.ServiceName, StringComparison.OrdinalIgnoreCase) ||
-                        !TryGetProperty(root, "payload", out JsonElement payloadElement) ||
-                        payloadElement.ValueKind != JsonValueKind.Object)
-                    {
-                        return;
-                    }
-
-                    string? command = TryGetProperty(payloadElement, "command", out JsonElement commandElement)
-                        ? commandElement.GetString()
-                        : null;
-                    string? status = TryGetProperty(payloadElement, "status", out JsonElement statusElement)
-                        ? statusElement.GetString()
-                        : null;
-                    string? message = TryGetProperty(payloadElement, "message", out JsonElement messageElement)
-                        ? messageElement.GetString()
-                        : null;
-
-                    System.Diagnostics.Debug.WriteLine($"SERV-Coop {command} [{status}] {message}");
-                }
+                pendingReplies.Remove(reference);
             }
-            catch (JsonException ex)
-            {
-                System.Diagnostics.Debug.WriteLine($"Réponse SERV-Coop illisible : {ex.Message}");
-            }
+
+            waiter.TrySetResult(reply);
         }
 
         // Construit une ligne par jour de la semaine : jour ouvert + heure d'ouverture + heure de fermeture
@@ -419,8 +481,242 @@ namespace backOffice_321
             }
         }
 
+        // ==========================================
+        // SOLDES ET LIVRAISONS (SERV-Bank, SERV-coop)
+        // ==========================================
+
+        private async void btnRefreshBalance_Click(object sender, EventArgs e)
+        {
+            await RefreshBalanceAsync();
+        }
+
+        private async void btnDeliver_Click(object sender, EventArgs e)
+        {
+            await DeliverAsync();
+        }
+
+        // Demande le solde à la banque et l'affiche
+        private async Task RefreshBalanceAsync()
+        {
+            btnRefreshBalance.Enabled = false;
+
+            try
+            {
+                await AskBalanceAsync();
+            }
+            finally
+            {
+                btnRefreshBalance.Enabled = true;
+            }
+        }
+
+        // Retourne le solde en centimes, ou null si la banque ne répond pas
+        private async Task<long?> AskBalanceAsync()
+        {
+            if (mqttClient == null || !mqttClient.IsConnected)
+                return null;
+
+            CommandRequest request;
+
+            try
+            {
+                request = BankEnvelope.CreateGetBalance((currentBusiness.ID ?? string.Empty).Trim());
+            }
+            catch (InvalidOperationException ex)
+            {
+                SetTradeStatus(ex.Message);
+                return null;
+            }
+
+            ServiceReply? reply = await PublishAndWaitAsync(BankTopic, request, TimeSpan.FromSeconds(8));
+
+            if (reply == null)
+            {
+                SetTradeStatus("Pas de réponse de SERV-bank : solde inconnu.");
+                return null;
+            }
+
+            if (!reply.IsOk)
+            {
+                SetTradeStatus($"Solde refusé par SERV-bank : {reply.Message ?? reply.Status}");
+                return null;
+            }
+
+            if (!reply.TryGetInt64("balance", out long balance))
+            {
+                SetTradeStatus("Réponse de SERV-bank sans solde.");
+                return null;
+            }
+
+            ShowBalance(balance);
+            return balance;
+        }
+
+        // Livre la spécialité affichée, vérifie la confirmation de la coopérative, puis le paiement
+        private async Task DeliverAsync()
+        {
+            if (mqttClient == null || !mqttClient.IsConnected)
+            {
+                SetTradeStatus("MQTT non connecté : livraison impossible.");
+                return;
+            }
+
+            int quantity = (int)numQuantity.Value;
+            string specialtyId = txtSpecialId.Text.Trim();
+
+            CommandRequest request;
+
+            try
+            {
+                request = CoopEnvelope.CreateDelivery(
+                    (currentBusiness.ID ?? string.Empty).Trim(),
+                    specialtyId,
+                    quantity);
+            }
+            catch (InvalidOperationException ex)
+            {
+                SetTradeStatus(ex.Message);
+                return;
+            }
+
+            btnDeliver.Enabled = false;
+            SetTradeStatus("Livraison en cours…");
+
+            try
+            {
+                // Solde avant livraison : c'est la référence du paiement à venir
+                long? before = await AskBalanceAsync();
+
+                if (before == null)
+                {
+                    SetTradeStatus("Solde initial inconnu : livraison annulée, le paiement ne pourrait pas être vérifié.");
+                    return;
+                }
+
+                ServiceReply? reply = await PublishAndWaitAsync(CoopTopic, request, TimeSpan.FromSeconds(15));
+
+                if (reply == null)
+                {
+                    SetTradeStatus("Aucune confirmation de SERV-coop (délai dépassé).");
+                    return;
+                }
+
+                if (!reply.IsOk)
+                {
+                    SetTradeStatus($"Livraison refusée : {reply.Message ?? reply.Status}");
+                    return;
+                }
+
+                // Confirmation : stock de la coopérative et montant à recevoir, en centimes
+                reply.TryGetInt64("amount", out long amount);
+                reply.TryGetInt64("stock", out long stock);
+
+                SetTradeStatus($"Confirmé : {quantity} × {specialtyId}, stock {stock}, {FormatChf(amount)} à recevoir.");
+
+                await VerifyPaymentAsync(before.Value, amount);
+            }
+            finally
+            {
+                btnDeliver.Enabled = true;
+            }
+        }
+
+        // Le virement de la coopérative suit sa réponse : on vérifie que le compte a bien été crédité
+        private async Task VerifyPaymentAsync(long balanceBefore, long amount)
+        {
+            await Task.Delay(1500);
+
+            long? after = await AskBalanceAsync();
+
+            if (after == null)
+            {
+                SetTradeStatus("Livré, mais solde illisible : paiement non vérifié.");
+                return;
+            }
+
+            long credited = after.Value - balanceBefore;
+
+            if (credited == amount)
+                SetTradeStatus($"Payé : +{FormatChf(amount)}, solde {FormatChf(after.Value)}.");
+            else if (credited > 0)
+                SetTradeStatus($"Crédit de {FormatChf(credited)} au lieu de {FormatChf(amount)} (autre paiement ?), solde {FormatChf(after.Value)}.");
+            else
+                SetTradeStatus($"Livraison confirmée mais non payée : solde inchangé ({FormatChf(after.Value)}).");
+        }
+
+        // Publie une commande et attend la réponse du service qui rappelle son id dans payload.ref
+        private async Task<ServiceReply?> PublishAndWaitAsync(string topic, CommandRequest request, TimeSpan timeout)
+        {
+            var waiter = new TaskCompletionSource<ServiceReply>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            lock (pendingReplies)
+                pendingReplies[request.Id] = waiter;
+
+            try
+            {
+                var message = new MqttApplicationMessageBuilder()
+                    .WithTopic(topic)
+                    .WithPayload(request.Json)
+                    .Build();
+
+                await mqttClient.PublishAsync(message, CancellationToken.None);
+
+                return await waiter.Task.WaitAsync(timeout);
+            }
+            catch (TimeoutException)
+            {
+                return null;
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"Commande non publiée ({topic}) : {ex.Message}");
+                return null;
+            }
+            finally
+            {
+                lock (pendingReplies)
+                    pendingReplies.Remove(request.Id);
+            }
+        }
+
+        // Les montants du réseau sont en centimes (10000 = 100 CHF)
+        private static string FormatChf(long cents)
+        {
+            return (cents / 100m).ToString("0.00", System.Globalization.CultureInfo.InvariantCulture) + " CHF";
+        }
+
+        private void ShowBalance(long cents)
+        {
+            if (IsDisposed)
+                return;
+
+            if (InvokeRequired)
+            {
+                BeginInvoke((MethodInvoker)(() => ShowBalance(cents)));
+                return;
+            }
+
+            lblBalance.Text = $"Solde : {FormatChf(cents)}";
+        }
+
+        private void SetTradeStatus(string text)
+        {
+            if (IsDisposed)
+                return;
+
+            if (InvokeRequired)
+            {
+                BeginInvoke((MethodInvoker)(() => SetTradeStatus(text)));
+                return;
+            }
+
+            lblDeliveryStatus.Text = text;
+        }
+
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
+            // Arrête la boucle de reconnexion avant de fermer la fenêtre
+            mqttLifetime.Cancel();
             scheduleRefreshTimer?.Stop();
             scheduleRefreshTimer?.Dispose();
             base.OnFormClosed(e);
